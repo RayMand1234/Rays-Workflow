@@ -1,0 +1,1 @@
+{ "name": "factory-guard", "version": "0.1.0", "description": "Dafeedback guardrails: no push or merge into dev/prod, no migrations; factory jobs also keep off the DB and secret/config files, and open MRs only through a gated tool" }

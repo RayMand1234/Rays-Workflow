@@ -1,0 +1,1 @@
+{ "name": "factory-jobs", "version": "0.1.0", "description": "Dafeedback factory: run issues as background jobs, list them in a pane, open one to chat", "types": "./types/index.d.ts" }
