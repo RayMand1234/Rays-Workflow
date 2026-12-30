@@ -2,17 +2,24 @@ import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
 import { BASH, readConfig, scriptPath } from '../config'
-import type { Job } from '../../types'
-import { countRunning, countWaiting, descendants, isActive, isStage, jobFor, newJob, statusOf, STAGES, withEnd, withStage, withTokens, withWaiting } from './jobs'
-import { card } from './view'
-import type { Ui } from './view'
+import type { Job, LogLine, SavedRun } from '../../types'
+import { isRunKey, isSaved, keyOf, kept, overflow, toSaved } from './history'
+import { countRunning, countWaiting, isStage, jobFor, newJob, STAGES, withEnd, withStage, withTitle, withTokens, withWaiting } from './jobs'
+import { toolLine, turnLine, withLine } from './log'
+import { agentName } from './look'
+import { drawLog, drawPane, LOG_PANE, PANE } from './pane'
 
-const PANE = 'factory'
-const STAGE_TOOL = 'mcp__factory__stage'
-// Change the tag when Job's fields change: it declines what an earlier version stored.
-const jobs = atom({ plugin: 'factory', key: 'jobs' } as const, [] as Job[], { shape: 'jobs-2' })
-const expanded = atom({ plugin: 'factory', key: 'expanded' } as const, [] as string[])
+// Each file that reads state names its atoms itself (the engine lists them per file); pane.tsx holds the same ones.
+const jobs = atom({ plugin: 'factory', key: 'jobs' } as const, [] as Job[], { shape: 'jobs-3' })
+const logs = atom({ plugin: 'factory', key: 'logs' } as const, {} as Record<string, LogLine[]>)
+const focused = atom({ plugin: 'factory', key: 'focused' } as const, null as string | null)
+const stopped = atom({ plugin: 'factory', key: 'stopped' } as const, [] as string[])
 const tick = atom({ plugin: 'factory', key: 'tick' } as const, 0)
+const history = atom({ plugin: 'factory', key: 'history' } as const, [] as SavedRun[])
+
+// A pattern: the generated MCP types list this plugin's own tool only while it is connected.
+const STAGE_TOOL = /^mcp__factory__stage$/
+type StageInput = { stage?: unknown; title?: unknown; done?: unknown }
 
 const jobPrompt = (issue: string) =>
   `Run the factory for issue #${issue}: call the Skill tool with skill "factory:factory" and args "${issue}". ` +
@@ -40,12 +47,30 @@ async function tickIfRunning($: Engine) {
   if ((await read($, jobs)).some(job => job.tldr === null)) await update($, tick, n => n + 1)
 }
 
-async function reportStage($: Engine, agentId: string | undefined, stage: string) {
+const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
+
+async function reportStage($: Engine, agentId: string | undefined, input: StageInput) {
+  const stage = String(input.stage)
   if (!isStage(stage)) return { deny: `Unknown stage "${stage}". Use one of: ${STAGES.join(', ')}.` }
   const job = agentId ? jobFor(await read($, jobs), await $.agent.list(), agentId) : undefined
   if (!job) return { deny: 'Only a factory job reports stages.' }
-  await update($, jobs, withStage(job.agentId, stage, await $.clock.now()))
+  await update($, jobs, withStage(job.agentId, stage, await $.clock.now(), text(input.done)))
+  const title = text(input.title)
+  if (title) await update($, jobs, withTitle(job.agentId, title))
   return { result: { issue: job.issue, stage }, content: [{ type: 'text' as const, text: `#${job.issue}: stage ${stage}` }] }
+}
+
+// Keeps the run in the store, so later sessions list it; the store failing never stops a job.
+async function save($: Engine, agentId: string) {
+  const job = (await read($, jobs)).find(one => one.agentId === agentId)
+  if (job) await $.store.set(keyOf(job.issue), toSaved(job, (await read($, logs))[agentId] ?? [])).catch(() => undefined)
+}
+
+async function loadHistory($: Engine) {
+  const keys = (await $.store.keys()).filter(isRunKey)
+  const saved = (await Promise.all(keys.map(key => $.store.get(key)))).filter(isSaved)
+  await Promise.all(overflow(saved).map(key => $.store.delete(key)))
+  await update($, history, () => kept(saved))
 }
 
 async function freeSlots($: Engine) {
@@ -69,6 +94,7 @@ async function startJob($: Engine, issue: string, prompt = jobPrompt(issue)) {
 // A job's own turn ended: record where it stopped, or its TLDR when it finished.
 async function endTurn($: Engine, job: Job, e: Parameters<Hook<'turn.complete'>>[1]) {
   await update($, jobs, withEnd(job.agentId, e.answer, e.reason, await $.clock.now()))
+  await save($, job.agentId)
   const ended = (await read($, jobs)).find(one => one.agentId === job.agentId)
   const line = ended?.tldr ? `done: ${ended.tldr}` : ended?.waiting ?? 'finished'
   await recordTurn($, job.issue, line, e.durationMs, e.usage)
@@ -87,9 +113,31 @@ async function pick($: Engine) {
   return [`${fresh.length} new issues to pick, starting ${take.length}.`, ...started].join('\n')
 }
 
-async function toggle($: Engine, issue: string) {
-  await update($, expanded, list => (list.includes(issue) ? list.filter(one => one !== issue) : [...list, issue]))
+// Stops a job's agent (its subagents stop with it); Ray can still open its session and steer it on.
+async function interrupt($: Engine, job: Job) {
+  const ran = await $.agent.call({ tool: 'TaskStop', input: { task_id: job.agentId } })
+  if (ran.deny !== undefined) return $.ui.toast(`Could not stop #${job.issue}: ${ran.deny}`)
+  await update($, stopped, list => [...list, job.issue])
+  await save($, job.agentId)
+  $.ui.toast(`#${job.issue} stopped. Open its session to steer it on.`)
 }
+
+// Who in a job's tree did something: the orchestrator, or the subagent by name.
+async function logFor($: Engine, agentId: string) {
+  const list = await read($, jobs)
+  if (list.length === 0) return undefined
+  const agents = await $.agent.list()
+  const job = jobFor(list, agents, agentId)
+  const agent = agents.find(one => one.id === agentId)
+  return job && { job, who: agentId === job.agentId || !agent ? 'orchestrator' : agentName(agent) }
+}
+
+async function logLine($: Engine, agentId: string | undefined, line: (at: number, who: string) => { at: number; text: string }) {
+  const found = agentId ? await logFor($, agentId) : undefined
+  if (found) await update($, logs, withLine(found.job.agentId, line(await $.clock.now(), found.who)))
+}
+
+const actions = ($: Engine) => ({ interrupt: (job: Job) => interrupt($, job) })
 
 type StartEngine = Parameters<Hook<'session.start'>>[0]
 
@@ -104,14 +152,23 @@ export async function startJobs($: StartEngine) {
     name: 'stage',
     description: 'Factory jobs: report the stage you are starting, so Ray sees it on the factory pane.',
     isDeferred: false,
-    inputSchema: { type: 'object', required: ['stage'], properties: { stage: { type: 'string', enum: [...STAGES] } } },
+    inputSchema: {
+      type: 'object',
+      required: ['stage'],
+      properties: {
+        stage: { type: 'string', enum: [...STAGES] },
+        title: { type: 'string', description: 'With fetch: the issue title in a few words, for the run card.' },
+        done: { type: 'string', description: 'One line: what the stage you are leaving produced (its TLDR).' },
+      },
+    },
   })
   $.clock.every(5000, () => tickIfRunning($))
+  await loadHistory($).catch(() => undefined)
 }
 
 export const registerJobs: Register = on => {
 
-  on('tool.run', { tool: STAGE_TOOL }, ($, e) => reportStage($, e.agentId, String((e as unknown as { stage: unknown }).stage)))
+  on('tool.run', { tool: STAGE_TOOL }, ($, e) => reportStage($, e.agentId, e as unknown as StageInput))
     .catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: could not record the stage.` }))
 
   on('command.run', { command: 'factory-jobs' }, async $ => {
@@ -134,6 +191,19 @@ export const registerJobs: Register = on => {
     return { text: await startJob($, issue) }
   })
 
+  // Every tool call in a job's tree is a line in its log.
+  on('tool.call', async ($, e, next) => {
+    try { await logLine($, e.agentId, (at, who) => toolLine(at, who, String(e.tool), e as unknown as Record<string, unknown>)) } catch { /* the log never blocks a tool */ }
+    return next(e)
+  })
+
+  // ← leaves a focused run for the list.
+  on('ui.key', { component: 'Pane', requestId: PANE, key: 'left' }, async ($, e, next) => {
+    if (!(await read($, focused))) return next(e)
+    await update($, focused, () => null)
+    return {}
+  })
+
   // Ray answered a waiting job (or it woke): it runs again.
   on('turn.start', async ($, e, next) => {
     const { agentId } = e
@@ -149,6 +219,7 @@ export const registerJobs: Register = on => {
     const job = e.agentId ? jobFor(await read($, jobs), await $.agent.list(), e.agentId) : undefined
     if (job) {
       await update($, jobs, withTokens(job.agentId, (e.usage?.input_tokens ?? 0) + (e.usage?.output_tokens ?? 0)))
+      await logLine($, e.agentId, (at, who) => turnLine(at, who, e.answer))
       if (job.agentId === e.agentId) await endTurn($, job, e)
     }
     return next(e)
@@ -170,26 +241,6 @@ export const registerJobs: Register = on => {
     )
   })
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const ui = $.ui.resolve(e) as unknown as Ui
-    const { Box, Text } = ui
-    const [list, open, , agents, now] = await Promise.all([read($, jobs), read($, expanded), read($, tick), $.agent.list(), $.clock.now()])
-    const rows = list.map(job => ({ job, team: descendants(agents, job.agentId) }))
-    const activeAgents = rows.reduce((n, { job, team }) => n + team.filter(isActive).length + (job.tldr === null && job.waiting === null ? 1 : 0), 0)
-    return (
-      <Box flexDirection="column" gap="sm">
-        <Text bold>Factory · {list.length} runs · {countWaiting(list)} waiting on you · {activeAgents} agents working</Text>
-        {list.length === 0 && <Text dimColor>No jobs. Start one with /factory-job &lt;issue&gt;.</Text>}
-        {rows.map(({ job, team }) => card(ui, {
-          job,
-          status: statusOf(job, agents.find(agent => agent.id === job.agentId)),
-          team,
-          now,
-          isOpen: open.includes(job.issue),
-          onToggle: () => toggle($, job.issue),
-          onEnter: () => $.ui.view({ agentId: job.agentId }),
-        }))}
-      </Box>
-    )
-  })
+  on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => drawPane($, e, actions($)))
+  on('ui.render', { component: 'Pane', requestId: LOG_PANE }, ($, e) => drawLog($, e))
 }

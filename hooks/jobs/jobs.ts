@@ -10,7 +10,7 @@ export type Status = 'running' | 'waiting' | 'done' | 'failed'
 export type Row = { name: StageName; state: 'done' | 'current' | 'skipped' | 'pending'; ms: number | null }
 
 export const newJob = (issue: string, agentId: string, now: number): Job =>
-  ({ issue, agentId, waiting: null, stages: [], tldr: null, startedAt: now, finishedAt: null, tokens: 0 })
+  ({ issue, title: null, agentId, waiting: null, stages: [], notes: {}, tldr: null, startedAt: now, finishedAt: null, tokens: 0 })
 
 // What a job's turn ended on: its WAITING line, else why it stopped.
 export const endLine = (answer: string, reason: string) =>
@@ -22,14 +22,21 @@ const patch = (agentId: string, change: (job: Job) => Job) => (list: Job[]) =>
   list.map(job => (job.agentId === agentId ? change(job) : job))
 
 export const withWaiting = (agentId: string, waiting: string | null) => patch(agentId, job => ({ ...job, waiting }))
-export const withStage = (agentId: string, name: StageName, at: number) =>
-  patch(agentId, job => ({ ...job, stages: [...job.stages, { name, at }] }))
+// A new stage starts; `done` is the TLDR of the stage it leaves.
+export const withStage = (agentId: string, name: StageName, at: number, done?: string) => patch(agentId, job => {
+  const left = job.stages.at(-1)?.name
+  const notes = left && done ? { ...job.notes, [left]: done } : job.notes
+  return { ...job, stages: [...job.stages, { name, at }], notes }
+})
+export const withTitle = (agentId: string, title: string) => patch(agentId, job => ({ ...job, title }))
 export const withTokens = (agentId: string, tokens: number) => patch(agentId, job => ({ ...job, tokens: job.tokens + tokens }))
 
 // A turn that ends on `TLDR:` finishes the job; any other end waits on Ray.
 export const withEnd = (agentId: string, answer: string, reason: string, at: number) => patch(agentId, job => {
   const tldr = tldrOf(answer)
-  return tldr ? { ...job, waiting: null, tldr, finishedAt: at } : { ...job, waiting: endLine(answer, reason) }
+  const last = job.stages.at(-1)?.name
+  const notes = tldr && last && !job.notes[last] ? { ...job.notes, [last]: tldr } : job.notes
+  return tldr ? { ...job, waiting: null, tldr, notes, finishedAt: at } : { ...job, waiting: endLine(answer, reason) }
 })
 
 // Jobs that hold a slot: not finished and their agent still alive.

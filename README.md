@@ -4,7 +4,7 @@ A Claude Code software factory for any repo: one issue (GitLab or GitHub) in, a 
 One plugin, `factory`:
 
 - `skills/factory/`: the `/factory <issue>` skill (intake → split → design → brief → build → gate → draft MR → review → approve) and its bash scripts.
-- Jobs: `/factory-job <issue>` runs the skill as a background job. `/factory-jobs` opens a pane with a card per run. Each card has an expandable stage graph, the agents working, a TLDR when the job finishes, and an Enter-session button. A band above the prompt shows the runs, and a toast appears when a job waits on you.
+- Jobs: `/factory-job <issue>` runs the skill as a background job. `/factory-jobs` opens a pane with a card per run (issue and title, stage strip, status, TLDR on hover). Opening a run shows its pipeline: each stage with who ran it, its TLDR, its log (opens under it) and its session; plus Talk to orchestrator, Full log and Interrupt. A key bar sits at the bottom. Runs from earlier sessions (the latest per issue, up to 30) are listed under "Earlier sessions", with their stages, TLDRs and logs. A band above the prompt shows the runs, and a toast appears when a job waits on you.
 - Guard: blocks pushes and merges to protected branches in every session. For job agents it also blocks secrets, dependency, CI and Docker files, plus whatever the project adds. Its `open_mr` tool opens a draft MR only after the gate passes.
 
 ## Install
