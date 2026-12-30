@@ -1,0 +1,27 @@
+{
+  "models": {
+    "intake": "opus",
+    "design": "sonnet",
+    "spec": "opus",
+    "build": "sonnet",
+    "fix": "sonnet",
+    "approve": "opus",
+    "gate": "sonnet"
+  },
+  "reviewers": [
+    { "name": "code", "model": { "low": "haiku", "high": "sonnet" }, "when": "always" },
+    { "name": "spec", "model": "sonnet", "when": "spec" },
+    { "name": "ux", "model": "sonnet", "when": "ui" },
+    { "name": "ui", "model": "haiku", "when": "ui" },
+    { "name": "security", "model": "opus", "when": "security" }
+  ],
+  "limits": {
+    "reviewRounds": 3,
+    "splitLines": 300,
+    "concurrency": 2
+  },
+  "pick": {
+    "label": "ready-for-agent",
+    "everyMinutes": 0
+  }
+}

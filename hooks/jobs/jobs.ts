@@ -32,6 +32,11 @@ export const withEnd = (agentId: string, answer: string, reason: string, at: num
   return tldr ? { ...job, waiting: null, tldr, finishedAt: at } : { ...job, waiting: endLine(answer, reason) }
 })
 
+// Jobs that hold a slot: not finished and their agent still alive.
+const holdsSlot = (agents: AgentInfo[]) => (job: Job) =>
+  ['running', 'waiting'].includes(statusOf(job, agents.find(agent => agent.id === job.agentId)))
+export const countRunning = (list: Job[], agents: AgentInfo[]) => list.filter(holdsSlot(agents)).length
+
 export const countWaiting = (list: Job[]) => list.filter(job => job.waiting !== null && job.tldr === null).length
 
 export const statusOf = (job: Job, agent: AgentInfo | undefined): Status =>

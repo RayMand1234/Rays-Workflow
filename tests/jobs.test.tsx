@@ -16,6 +16,10 @@ test('bad input and a spawn without an id are refused', async ($, on) => {
   on('clock.every', () => ({ value: () => undefined }))
   on('agent.spawn', () => ({ model: 'sonnet' }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/' }))
+  on('process.run', () => ({ value: { ...RAN, stdout: '{}' } }))
+  on('agent.list', () => ({ value: [] }))
+  on('state.get', () => ({ value: { value: undefined, version: 0 } }))
   on('command.run', () => ({ text: 'engine' }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   expect((await $.command.run({ command: 'factory-job', args: 'abc' })).text).toBe('Usage: /factory-job <issue number>')
@@ -66,4 +70,21 @@ test('the graph marks stages done, skipped, current and ahead', () => {
     'fetch:done:60000', 'intake:done:120000', 'worktree:skipped:null', 'design:skipped:null', 'spec:skipped:null',
     'build:current:60000', 'mr:pending:null', 'review:pending:null', 'approve:pending:null',
   ])
+})
+
+test('pick starts labelled issues up to the concurrency limit, skipping known ones', async ($, on) => {
+  const spawned: string[] = []
+  const store = new Map<string, { value: unknown; version: number }>([['jobs', { value: { shape: 'jobs-2', value: [job42] }, version: 1 }]])
+  on('state.get', (_, e) => ({ value: store.get(e.key) ?? { value: undefined, version: 0 } }))
+  on('state.set', (_, e) => { const version = (store.get(e.key)?.version ?? 0) + 1; store.set(e.key, { value: e.value, version }); return { value: { isSet: true, version } } })
+  on('session.cwd', () => ({ value: '/' }))
+  on('process.run', (_, e) => ({ value: { ...RAN, stdout: String(e.argv.at(-1)).endsWith('pick.sh') ? '42\n50\n51\n52\n' : '{"limits":{"concurrency":3}}' } }))
+  on('agent.list', () => ({ value: [{ id: 'a1', status: 'running', description: '#42 factory', type: 'general-purpose' }] as never }))
+  on('agent.spawn', (_, e) => { spawned.push(String(e.name)); return { agentId: `id-${spawned.length}`, model: 'sonnet' } })
+  on('clock.now', () => ({ value: 0 }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.run', () => ({ text: 'engine' }))
+  const text = (await $.command.run({ command: 'factory-pick', args: '' })).text
+  expect(spawned).toEqual(['job-50', 'job-51'])
+  expect(text).toContain('3 new issues to pick, starting 2.')
 })

@@ -41,5 +41,11 @@ When it is missing, the skill drafts one and asks you before writing it. Every k
 - `gate`: runs once per app the change touches, with `{app}` replaced, on that app's `node` major (nvm). It must exit 0 to pass.
 - `copy` and `link`: untracked files copied into each job worktree, and folders linked into it. Worktrees live in `../<repo>-jobs/<issue>-<slug>`.
 - `block`: regexes added to the guard's built-in rules.
+- Defaults (`skills/factory/defaults.json`; a project overrides any key): `models` per stage, `reviewers` (code, spec, ux, ui,
+  security, each with its model and when it runs), `limits` (`reviewRounds` 3, `splitLines` 300, `concurrency` 2),
+  `pick` (`label` ready-for-agent, `everyMinutes` 0 = off).
+
+Commands: `/factory-job <issue>` runs one issue; `/factory-pick` starts the issues labelled `pick.label`, up to the concurrency
+limit; `/factory-gate` turns the reviewers' `checkable` findings into new gate checks, as a draft MR. Nothing merges itself.
 
 Metrics: `scripts/event.sh` appends to `~/factory-runs/events.jsonl`. It also sends to Splunk HEC when `SPLUNK_HEC_URL` and `SPLUNK_HEC_TOKEN` are set.

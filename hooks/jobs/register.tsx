@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
-import { BASH, scriptPath } from '../config'
+import { BASH, readConfig, scriptPath } from '../config'
 import type { Job } from '../../types'
-import { countWaiting, descendants, isActive, isStage, jobFor, newJob, statusOf, STAGES, withEnd, withStage, withTokens, withWaiting } from './jobs'
+import { countRunning, countWaiting, descendants, isActive, isStage, jobFor, newJob, statusOf, STAGES, withEnd, withStage, withTokens, withWaiting } from './jobs'
 import { card } from './view'
 import type { Ui } from './view'
 
@@ -48,8 +48,17 @@ async function reportStage($: Engine, agentId: string | undefined, stage: string
   return { result: { issue: job.issue, stage }, content: [{ type: 'text' as const, text: `#${job.issue}: stage ${stage}` }] }
 }
 
-async function startJob($: Engine, issue: string) {
-  const spawned = await $.agent.spawn({ prompt: jobPrompt(issue), description: `#${issue} factory`, name: `job-${issue}`, model: 'sonnet' })
+async function freeSlots($: Engine) {
+  const limit = (await readConfig($, await $.session.cwd())).limits?.concurrency ?? 2
+  return limit - countRunning(await read($, jobs), await $.agent.list())
+}
+
+const GATE_PROMPT = 'Run the factory gate loop: call the Skill tool with skill "factory:factory-gate". ' +
+  'You are a background job: Ray opens this conversation and talks to you here.'
+
+async function startJob($: Engine, issue: string, prompt = jobPrompt(issue)) {
+  if ((await freeSlots($)) <= 0) return `Not starting #${issue}: the concurrency limit is reached. Finish or stop a job first.`
+  const spawned = await $.agent.spawn({ prompt, description: `#${issue} factory`, name: `job-${issue}`, model: 'sonnet' })
   if (spawned.deny !== undefined || !spawned.agentId) return `Could not start #${issue}: ${spawned.deny ?? 'no agent id'}`
   const job = newJob(issue, spawned.agentId, await $.clock.now())
   await update($, jobs, list => [...list, job])
@@ -67,6 +76,17 @@ async function endTurn($: Engine, job: Job, e: Parameters<Hook<'turn.complete'>>
   await showStatus($)
 }
 
+// Starts a job for each open issue with the pick label, oldest first, while slots are free.
+async function pick($: Engine) {
+  const ran = await $.process.run([BASH, scriptPath($.plugin.root, 'pick.sh')], { cwd: await $.session.cwd(), timeoutMs: 60_000 })
+  if (ran.exitCode !== 0) return `Could not list issues: ${ran.stderr.trim()}`
+  const known = (await read($, jobs)).map(job => job.issue)
+  const fresh = ran.stdout.split('\n').map(line => line.trim()).filter(issue => /^\d+$/.test(issue) && !known.includes(issue))
+  const take = fresh.slice(0, Math.max(0, await freeSlots($)))
+  const started = await Promise.all(take.map(issue => startJob($, issue)))
+  return [`${fresh.length} new issues to pick, starting ${take.length}.`, ...started].join('\n')
+}
+
 async function toggle($: Engine, issue: string) {
   await update($, expanded, list => (list.includes(issue) ? list.filter(one => one !== issue) : [...list, issue]))
 }
@@ -76,6 +96,10 @@ type StartEngine = Parameters<Hook<'session.start'>>[0]
 export async function startJobs($: StartEngine) {
   await $.command.register({ name: 'factory-job', description: 'Run an issue through the factory as a background job', argumentHint: '<issue>' })
   await $.command.register({ name: 'factory-jobs', description: 'Show the factory jobs pane' })
+  await $.command.register({ name: 'factory-gate', description: 'Turn checkable review findings into new gate checks, as a draft MR' })
+  await $.command.register({ name: 'factory-pick', description: 'Start jobs for the issues labelled for the factory, up to the concurrency limit' })
+  const every = (await readConfig($, await $.session.cwd())).pick?.everyMinutes ?? 0
+  if (every > 0) $.clock.every(every * 60_000, () => pick($).then(() => undefined))
   await $.tool.register({
     name: 'stage',
     description: 'Factory jobs: report the stage you are starting, so Ray sees it on the factory pane.',
@@ -94,6 +118,14 @@ export const registerJobs: Register = on => {
     await $.ui.open({ id: PANE, title: 'Factory' })
     return { text: 'Factory pane opened.' }
   })
+
+  on('command.run', { command: 'factory-gate' }, async $ => {
+    if ((await read($, jobs)).some(job => job.issue === 'gate' && job.tldr === null)) return { text: 'The gate loop is already running: open it from /factory-jobs.' }
+    await update($, jobs, list => list.filter(job => job.issue !== 'gate'))
+    return { text: await startJob($, 'gate', GATE_PROMPT) }
+  })
+
+  on('command.run', { command: 'factory-pick' }, async $ => ({ text: await pick($) }))
 
   on('command.run', { command: 'factory-job' }, async ($, e) => {
     const issue = e.args.trim().replace(/^#/, '')

@@ -11,6 +11,8 @@ export type Config = {
     everyone?: { commands?: string[] }
     jobs?: { commands?: string[]; paths?: string[]; tools?: string[] }
   }
+  limits?: { concurrency?: number }
+  pick?: { label?: string; everyMinutes?: number }
 }
 
 type Engine = Parameters<Hook<'session.start'>>[0]
