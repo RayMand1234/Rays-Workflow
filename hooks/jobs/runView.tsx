@@ -17,7 +17,6 @@ export type RunProps = {
   onBack: () => void
   onOrchestrator: () => void
   onInterrupt: () => void
-  onLog: (stage: StageName | null) => void
   onStageLog: (stage: StageName) => void
   onSession: (agentId: string) => void
 }
@@ -33,7 +32,6 @@ function header(ui: Ui, p: RunProps) {
         <Button key="back" hotkey="b" label="‹ All runs" onPress={p.onBack} />
         <Box gap="sm">
           <Button key="orchestrator" hotkey="o" variant="primary" label="Talk to orchestrator" onPress={p.onOrchestrator} />
-          <Button key="log" hotkey="l" label="Full log" onPress={() => p.onLog(null)} />
           {isLive(p.status) && <Button key="stop" hotkey="x" label="■ Interrupt" onPress={p.onInterrupt} />}
         </Box>
       </Box>
@@ -46,16 +44,19 @@ function header(ui: Ui, p: RunProps) {
   )
 }
 
-const clock = (at: number) => new Date(at).toISOString().slice(11, 16)
+const clock = (at: number) => new Date(at).toISOString().slice(11, 19)
+const LIVE_LINES = 6
 
-// The stage's log, opened right under it on the rail.
-function stageLog({ Box, Text }: Ui, p: RunProps, row: Row, rail: string, color: string) {
-  const lines = linesOf(p.run, p.run.log, row.name)
+// The stage's log right under it on the rail: all of it when opened, else the running stage's latest lines.
+function stageLog({ Box, Text }: Ui, p: RunProps, row: Row, rail: string, color: string, isTail: boolean) {
+  const all = linesOf(p.run, p.run.log, row.name)
+  const lines = isTail ? all.slice(-LIVE_LINES) : all
   return (
     <Box gap="sm">
       <Text color={color}>{rail}</Text>
       <Box flexDirection="column" borderStyle="single" borderColor="inactive" paddingX={1} flexGrow={1}>
-        {lines.length === 0 && <Text dimColor>Nothing logged in this stage.</Text>}
+        {isTail && <Text color={color} bold>● live{all.length > LIVE_LINES ? ` · last ${LIVE_LINES} of ${all.length}` : ''}</Text>}
+        {lines.length === 0 && <Text dimColor>{isTail ? 'Starting…' : 'Nothing logged in this stage.'}</Text>}
         {lines.map((line, i) => (
           <Box key={`${row.name}-l${i}`} gap="sm"><Text dimColor>{clock(line.at)}</Text><Text wrap="truncate-end">{line.text}</Text></Box>
         ))}
@@ -90,7 +91,7 @@ function stageBlock(ui: Ui, p: RunProps, row: Row, isLast: boolean) {
         <Text color={ran(row) ? color : 'inactive'}>{rail}</Text>
         {note?.tldr ? <Text wrap="wrap" dimColor={row.state === 'done'}>{note.tldr}</Text> : null}
       </Box>
-      {isOpen && stageLog(ui, p, row, rail, color)}
+      {isOpen ? stageLog(ui, p, row, rail, color, false) : row.state === 'current' && isLive(p.status) && stageLog(ui, p, row, rail, color, true)}
     </Box>
   )
 }
@@ -100,6 +101,6 @@ export function runView(ui: Ui, p: RunProps) {
   return screen(ui, [
     header(ui, p),
     <ui.Box key="pipeline" flexDirection="column" paddingX={1}>{rows.map((row, i) => stageBlock(ui, p, row, i === rows.length - 1))}</ui.Box>,
-  ], [['↑ ↓', 'move'], ['↵', 'press'], ['← b', 'all runs'], ['o', 'orchestrator'], ['l', 'full log'],
+  ], [['↑ ↓', 'move'], ['↵', 'press'], ['← b', 'all runs'], ['o', 'orchestrator'],
     ...(isLive(p.status) ? [['x', 'interrupt'] as [string, string]] : []), ['esc', 'close']])
 }

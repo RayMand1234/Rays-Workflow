@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
-import { stageRows } from '../hooks/jobs/jobs'
+import { stageRows, withSeen } from '../hooks/jobs/jobs'
+import { stageOfAgent, stageOfCall } from '../hooks/jobs/infer'
 
 const PANE = {
   plugin: 'factory', component: 'Pane', requestId: 'factory',
@@ -132,4 +133,48 @@ test('runs of earlier sessions load from the store and show under their own head
   expect(await ui.find({ type: 'Text', text: /Half done/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /Old export/ })).toBeTruthy()
   await ui.unmount()
+})
+
+test('the graph follows the calls in a job tree, without the stage tool', () => {
+  expect(stageOfCall('Skill', { skill: 'factory:factory' })).toBe('fetch')
+  expect(stageOfCall('Agent', { description: 'intake' })).toBe('intake')
+  expect(stageOfCall('Bash', { command: 'bash /x/worktree.sh 151 slug' })).toBe('worktree')
+  expect(stageOfCall('Agent', { name: 'builder' })).toBe('build')
+  expect(stageOfAgent('review-code')).toBe('review')
+  expect(stageOfCall('Bash', { command: 'ls' })).toBe(null)
+  const seen = [['fetch', 1], ['intake', 2], ['worktree', 3], ['build', 4], ['intake', 5]] as const
+  const [job] = seen.reduce((list, [name, at]) => withSeen('a1', name, at)(list), [job42])
+  expect(job.stages.map(one => one.name)).toEqual(['fetch', 'intake', 'worktree', 'build'])
+  expect(stageRows(job, 10).map(row => row.state).join(' ')).toBe('done done done skipped skipped current pending pending pending')
+})
+
+test('a run that needed two correction rounds starts its retro once it hands over', async ($, on) => {
+  const spawned: { name: string; prompt: string }[] = []
+  const store = new Map<string, { value: unknown; version: number }>([['jobs', { value: { shape: 'jobs-3', value: [job42] }, version: 1 }]])
+  on('state.get', (_, e) => ({ value: store.get(e.key) ?? { value: undefined, version: 0 } }))
+  on('state.set', (_, e) => { const version = (store.get(e.key)?.version ?? 0) + 1; store.set(e.key, { value: e.value, version }); return { value: { isSet: true, version } } })
+  on('agent.list', () => ({ value: [{ id: 'a1', status: 'running', description: '#42 factory', type: 'general-purpose' }] as never }))
+  on('agent.spawn', (_, e) => { spawned.push({ name: String(e.name), prompt: String(e.prompt) }); return { model: 'sonnet' } })
+  on('tool.call', () => ({ result: {} }) as never)
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('process.run', () => ({ value: { ...RAN, stdout: '{}' } }))
+  on('session.cwd', () => ({ value: '/' }))
+  on('clock.now', () => ({ value: 0 }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('store.set', () => ({ value: undefined }) as never)
+  const spawn = (name: string) => $.tool.call({ tool: 'Agent', name, description: name, prompt: 'x', agentId: 'a1' } as never)
+  const end = (turnId: string) => $.turn.complete({ agentId: 'a1', answer: 'TLDR: done, !9', reason: 'answer', durationMs: 1, isAborted: false, turnId })
+
+  await spawn('builder'); await spawn('review-code'); await spawn('fix')
+  await end('t1')
+  expect(spawned).toEqual([])
+
+  await spawn('builder')
+  await end('t2')
+  expect(spawned.map(one => one.name)).toEqual(['job-retro-42'])
+  expect(spawned[0]?.prompt).toContain('factory:factory-retro')
+  const jobs = (store.get('jobs')?.value as { value: { issue: string; rounds?: number }[] }).value
+  expect(jobs.find(one => one.issue === '42')?.rounds).toBe(2)
 })

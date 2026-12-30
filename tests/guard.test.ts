@@ -61,3 +61,27 @@ test('open_mr refuses a folder that is not a factory worktree, before running an
   expect(answer.deny).toMatch(/not a factory worktree/)
   expect(ran).toBe(0)
 })
+
+test('open_mr runs the gate, then the MR script, each within the engine’s 10-minute limit', async ($, on) => {
+  const calls: { script: string; timeoutMs?: number }[] = []
+  let gate = 'PASS'
+  let mr = { exitCode: 0, stdout: 'https://forge/x/-/merge_requests/9\n', stderr: '' }
+  on('process.run', (_, e) => {
+    const script = String(e.argv[1]).split(/[\\/]/).pop() ?? ''
+    calls.push({ script, timeoutMs: e.init?.timeoutMs })
+    const out = script === 'gate.sh' ? { exitCode: 0, stdout: gate, stderr: '' } : mr
+    return { value: { ...out, isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const open = () => $.tool.run({ tool: 'mcp__factory__open_mr', tool_use_id: 't', worktree: 'C:/w/app-jobs/151-graph-text', apps: 'Frontend', title: 'fix: x', description: 'Closes #151' } as never)
+
+  expect((await open()).result).toEqual({ url: 'https://forge/x/-/merge_requests/9' })
+  expect(calls.map(one => one.script)).toEqual(['gate.sh', 'mr.sh'])
+  expect(calls.every(one => (one.timeoutMs ?? 0) > 0 && (one.timeoutMs ?? 0) <= 600_000)).toBe(true)
+
+  calls.length = 0; gate = 'FAIL lint'
+  expect((await open()).deny).toMatch(/Gate failed[\s\S]*FAIL lint/)
+  expect(calls.map(one => one.script)).toEqual(['gate.sh'])
+
+  gate = 'PASS'; mr = { exitCode: 1, stdout: '', stderr: 'push rejected' }
+  expect((await open()).deny).toMatch(/push or MR failed[\s\S]*push rejected/)
+})

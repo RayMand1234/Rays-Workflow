@@ -7,6 +7,8 @@ import type { Rules } from './rules'
 type Engine = Parameters<Hook<'tool.call'>>[0]
 
 const OPEN_MR = 'mcp__factory__open_mr'
+// The engine allows one $.process.run ten minutes at most.
+const MAX_RUN = 10 * 60_000
 
 // The project's rules, read at session start (and on each reload); defaults until then.
 let rules: Rules = rulesFor({})
@@ -27,9 +29,9 @@ async function commandReason($: Engine, command: string, agentId: string | undef
 
 async function openMr($: Engine, input: { worktree: string; apps?: string; title: string; description: string }) {
   if (!isJobWorktree(input.worktree)) return { deny: `${input.worktree} is not a factory worktree` }
-  const gate = await $.process.run([BASH, scriptPath($.plugin.root, 'gate.sh'), input.apps ?? ''], { cwd: input.worktree, timeoutMs: 45 * 60_000 })
+  const gate = await $.process.run([BASH, scriptPath($.plugin.root, 'gate.sh'), input.apps ?? ''], { cwd: input.worktree, timeoutMs: MAX_RUN })
   if (!gate.stdout.startsWith('PASS')) return { deny: `Gate failed, no MR opened. Fix and call again:\n${gate.stdout.slice(-4000)}` }
-  const opened = await $.process.run([BASH, scriptPath($.plugin.root, 'mr.sh'), input.title, input.description], { cwd: input.worktree, timeoutMs: 5 * 60_000 })
+  const opened = await $.process.run([BASH, scriptPath($.plugin.root, 'mr.sh'), input.title, input.description], { cwd: input.worktree, timeoutMs: MAX_RUN })
   if (opened.exitCode !== 0) return { deny: `Gate passed, but push or MR failed:\n${opened.stderr.slice(-2000)}` }
   return { result: { url: opened.stdout.trim() }, content: [{ type: 'text' as const, text: `Gate PASS. Draft MR: ${opened.stdout.trim()}` }] }
 }
@@ -59,7 +61,7 @@ export async function startGuard($: StartEngine) {
 
 export const registerGuard: Register = on => {
   on('tool.run', { tool: OPEN_MR }, ($, e) => openMr($, e as unknown as Parameters<typeof openMr>[1]))
-    .catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: open_mr failed before the MR was opened.` }))
+    .catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: open_mr failed before the MR was opened (${next.error.kind}): ${next.error.message ?? 'no message'}` }))
 
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
     const reason = await commandReason($, String((e as { command?: unknown }).command ?? ''), e.agentId)

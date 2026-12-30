@@ -4,10 +4,11 @@ import type { Hook, Register } from 'claude-code'
 import { BASH, readConfig, scriptPath } from '../config'
 import type { Job, LogLine, SavedRun } from '../../types'
 import { isRunKey, isSaved, keyOf, kept, overflow, toSaved } from './history'
-import { countRunning, countWaiting, isStage, jobFor, newJob, STAGES, withEnd, withStage, withTitle, withTokens, withWaiting } from './jobs'
+import { countRunning, countWaiting, isStage, jobFor, needsRetro, newJob, STAGES, withEnd, withNote, withSeen, withSpawn, withStage, withTitle, withTokens, withWaiting } from './jobs'
+import { noteOf, spawnKind, stageOfAgent, stageOfCall } from './infer'
 import { toolLine, turnLine, withLine } from './log'
 import { agentName } from './look'
-import { drawLog, drawPane, LOG_PANE, PANE } from './pane'
+import { drawPane, PANE } from './pane'
 
 // Each file that reads state names its atoms itself (the engine lists them per file); pane.tsx holds the same ones.
 const jobs = atom({ plugin: 'factory', key: 'jobs' } as const, [] as Job[], { shape: 'jobs-3' })
@@ -81,14 +82,46 @@ async function freeSlots($: Engine) {
 const GATE_PROMPT = 'Run the factory gate loop: call the Skill tool with skill "factory:factory-gate". ' +
   'You are a background job: Ray opens this conversation and talks to you here.'
 
-async function startJob($: Engine, issue: string, prompt = jobPrompt(issue)) {
+const retroPrompt = (issue: string) =>
+  `Run the factory retro for issue #${issue}: call the Skill tool with skill "factory:factory-retro" and args "${issue}". ` +
+  'You are a background job: Ray opens this conversation and talks to you here.'
+
+async function startJob($: Engine, issue: string, prompt = jobPrompt(issue), title?: string) {
   if ((await freeSlots($)) <= 0) return `Not starting #${issue}: the concurrency limit is reached. Finish or stop a job first.`
   const spawned = await $.agent.spawn({ prompt, description: `#${issue} factory`, name: `job-${issue}`, model: 'sonnet' })
   if (spawned.deny !== undefined || !spawned.agentId) return `Could not start #${issue}: ${spawned.deny ?? 'no agent id'}`
   const job = newJob(issue, spawned.agentId, await $.clock.now())
   await update($, jobs, list => [...list, job])
   await $.ui.open({ id: PANE, title: 'Factory' })
+  if (title) await update($, jobs, withTitle(spawned.agentId, title))
+  else if (/^\d+$/.test(issue)) await fetchTitle($, issue, spawned.agentId)
   return `Started #${issue} as a background job.`
+}
+
+// The card's title, from the forge; a failure leaves it to the skill's own report.
+async function fetchTitle($: Engine, issue: string, agentId: string) {
+  const ran = await $.process.run([BASH, scriptPath($.plugin.root, 'title.sh'), issue], { cwd: await $.session.cwd(), timeoutMs: 30_000 }).catch(() => undefined)
+  const title = ran?.exitCode === 0 ? ran.stdout.trim() : ''
+  if (title) await update($, jobs, withTitle(agentId, title))
+}
+
+// A call in a job's tree: a line in its log, and the stage it shows the job has reached.
+async function track($: Engine, agentId: string | undefined, tool: string, input: Record<string, unknown>) {
+  const found = agentId ? await logFor($, agentId) : undefined
+  if (!found) return
+  const at = await $.clock.now()
+  await update($, logs, withLine(found.job.agentId, toolLine(at, found.who, tool, input)))
+  const stage = stageOfCall(tool, input)
+  if (stage) await update($, jobs, withSeen(found.job.agentId, stage, at))
+  const kind = spawnKind(tool, input)
+  if (kind) await update($, jobs, withSpawn(found.job.agentId, kind))
+}
+
+// One retro per issue: a run that needed more than one correction round, or Ray's /factory-retro.
+async function startRetro($: Engine, issue: string) {
+  const id = `retro-${issue}`
+  if ((await read($, jobs)).some(job => job.issue === id)) return `#${issue} already has a retro: open it from /factory-jobs.`
+  return startJob($, id, retroPrompt(issue), `Retro of #${issue}`)
 }
 
 // A job's own turn ended: record where it stopped, or its TLDR when it finished.
@@ -96,9 +129,10 @@ async function endTurn($: Engine, job: Job, e: Parameters<Hook<'turn.complete'>>
   await update($, jobs, withEnd(job.agentId, e.answer, e.reason, await $.clock.now()))
   await save($, job.agentId)
   const ended = (await read($, jobs)).find(one => one.agentId === job.agentId)
-  const line = ended?.tldr ? `done: ${ended.tldr}` : ended?.waiting ?? 'finished'
-  await recordTurn($, job.issue, line, e.durationMs, e.usage)
-  $.ui.toast(`#${job.issue}: ${line}`)
+  const line = ended?.tldr ? `done: ${ended.tldr}` : ended?.waiting
+  await recordTurn($, job.issue, line ?? 'handed off', e.durationMs, e.usage)
+  if (line) $.ui.toast(`#${job.issue}: ${line}`)
+  if (ended && needsRetro(ended)) $.ui.toast(`#${job.issue} took ${ended.rounds} correction rounds. ${await startRetro($, job.issue)}`)
   await showStatus($)
 }
 
@@ -137,6 +171,13 @@ async function logLine($: Engine, agentId: string | undefined, line: (at: number
   if (found) await update($, logs, withLine(found.job.agentId, line(await $.clock.now(), found.who)))
 }
 
+// A stage's subagent finished: its first line is the stage's TLDR.
+async function noteStage($: Engine, job: Job, agentId: string, answer: string) {
+  const agent = (await $.agent.list()).find(one => one.id === agentId)
+  const stage = agent && stageOfAgent(agentName(agent))
+  if (stage) await update($, jobs, withNote(job.agentId, stage, noteOf(answer)))
+}
+
 const actions = ($: Engine) => ({ interrupt: (job: Job) => interrupt($, job) })
 
 type StartEngine = Parameters<Hook<'session.start'>>[0]
@@ -145,6 +186,7 @@ export async function startJobs($: StartEngine) {
   await $.command.register({ name: 'factory-job', description: 'Run an issue through the factory as a background job', argumentHint: '<issue>' })
   await $.command.register({ name: 'factory-jobs', description: 'Show the factory jobs pane' })
   await $.command.register({ name: 'factory-gate', description: 'Turn checkable review findings into new gate checks, as a draft MR' })
+  await $.command.register({ name: 'factory-retro', description: 'Learn from a factory run: why it needed corrections, as checks and CLAUDE.md lines', argumentHint: '<issue>' })
   await $.command.register({ name: 'factory-pick', description: 'Start jobs for the issues labelled for the factory, up to the concurrency limit' })
   const every = (await readConfig($, await $.session.cwd())).pick?.everyMinutes ?? 0
   if (every > 0) $.clock.every(every * 60_000, () => pick($).then(() => undefined))
@@ -182,6 +224,11 @@ export const registerJobs: Register = on => {
     return { text: await startJob($, 'gate', GATE_PROMPT) }
   })
 
+  on('command.run', { command: 'factory-retro' }, async ($, e) => {
+    const issue = e.args.trim().replace(/^#/, '')
+    return { text: /^\d+$/.test(issue) ? await startRetro($, issue) : 'Usage: /factory-retro <issue number>' }
+  })
+
   on('command.run', { command: 'factory-pick' }, async $ => ({ text: await pick($) }))
 
   on('command.run', { command: 'factory-job' }, async ($, e) => {
@@ -193,7 +240,7 @@ export const registerJobs: Register = on => {
 
   // Every tool call in a job's tree is a line in its log.
   on('tool.call', async ($, e, next) => {
-    try { await logLine($, e.agentId, (at, who) => toolLine(at, who, String(e.tool), e as unknown as Record<string, unknown>)) } catch { /* the log never blocks a tool */ }
+    try { await track($, e.agentId, String(e.tool), e as unknown as Record<string, unknown>) } catch { /* the log never blocks a tool */ }
     return next(e)
   })
 
@@ -221,6 +268,7 @@ export const registerJobs: Register = on => {
       await update($, jobs, withTokens(job.agentId, (e.usage?.input_tokens ?? 0) + (e.usage?.output_tokens ?? 0)))
       await logLine($, e.agentId, (at, who) => turnLine(at, who, e.answer))
       if (job.agentId === e.agentId) await endTurn($, job, e)
+      else if (e.agentId) await noteStage($, job, e.agentId, e.answer)
     }
     return next(e)
   })
@@ -242,5 +290,4 @@ export const registerJobs: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => drawPane($, e, actions($)))
-  on('ui.render', { component: 'Pane', requestId: LOG_PANE }, ($, e) => drawLog($, e))
 }

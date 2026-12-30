@@ -18,6 +18,10 @@ export type Job = {
   startedAt: number
   finishedAt: number | null
   tokens: number
+  /** Build subagents started; every one after the first follows a red gate. */
+  builds?: number
+  /** Correction rounds: fixes after review, and builds again after a red gate. */
+  rounds?: number
 }
 
 /** One line of a job's log: a tool call or a finished turn in the job's agent tree. */

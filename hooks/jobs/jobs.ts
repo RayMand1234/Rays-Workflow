@@ -12,9 +12,9 @@ export type Row = { name: StageName; state: 'done' | 'current' | 'skipped' | 'pe
 export const newJob = (issue: string, agentId: string, now: number): Job =>
   ({ issue, title: null, agentId, waiting: null, stages: [], notes: {}, tldr: null, startedAt: now, finishedAt: null, tokens: 0 })
 
-// What a job's turn ended on: its WAITING line, else why it stopped.
+// What a job's turn ended on: its WAITING line, why it stopped, or null when it handed work to a subagent.
 export const endLine = (answer: string, reason: string) =>
-  answer.match(/^WAITING:\s*(.+)$/m)?.[1] ?? (reason === 'answer' ? 'finished' : `stopped (${reason})`)
+  answer.match(/^WAITING:\s*(.+)$/m)?.[1] ?? (reason === 'answer' ? null : `stopped (${reason})`)
 
 const tldrOf = (answer: string) => answer.match(/^TLDR:\s*(.+)$/m)?.[1] ?? null
 
@@ -28,6 +28,23 @@ export const withStage = (agentId: string, name: StageName, at: number, done?: s
   const notes = left && done ? { ...job.notes, [left]: done } : job.notes
   return { ...job, stages: [...job.stages, { name, at }], notes }
 })
+// A stage seen in the job's calls: kept only past the current one, so a rerun (a fix round) never steps back.
+export const withSeen = (agentId: string, name: StageName, at: number) => patch(agentId, job => {
+  const current = job.stages.at(-1)?.name
+  return current && STAGES.indexOf(name) <= STAGES.indexOf(current) ? job : { ...job, stages: [...job.stages, { name, at }] }
+})
+// A stage's TLDR from its subagent's handback; one the orchestrator reported stays.
+export const withNote = (agentId: string, name: StageName, note: string) =>
+  patch(agentId, job => (job.notes[name] || !note ? job : { ...job, notes: { ...job.notes, [name]: note } }))
+// Every fix, and every build after the first, is a correction round.
+export const withSpawn = (agentId: string, kind: 'build' | 'fix') => patch(agentId, job => ({
+  ...job,
+  builds: (job.builds ?? 0) + (kind === 'build' ? 1 : 0),
+  rounds: (job.rounds ?? 0) + (kind === 'fix' || (job.builds ?? 0) > 0 ? 1 : 0),
+}))
+/** A finished issue run that needed more than one correction round gets a retro. */
+export const RETRO_AFTER = 2
+export const needsRetro = (job: Job) => job.tldr !== null && /^\d+$/.test(job.issue) && (job.rounds ?? 0) >= RETRO_AFTER
 export const withTitle = (agentId: string, title: string) => patch(agentId, job => ({ ...job, title }))
 export const withTokens = (agentId: string, tokens: number) => patch(agentId, job => ({ ...job, tokens: job.tokens + tokens }))
 

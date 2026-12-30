@@ -27,7 +27,8 @@ so when a stage needs him, stop and ask; never guess past a wait.
 - **Stages:** when you start a numbered stage below, call `mcp__factory__stage` with its name
   (`fetch`, `intake`, `worktree`, `design`, `spec`, `build`, `mr`, `review`, `approve`). Skipped stages need no call. This drives Ray's pane.
   Pass `done`: one line on what the stage you are leaving produced (its TLDR on the pane). After fetching, call it again
-  with stage `fetch` and `title`: the issue's title in a few words. Name every subagent you start after its stage (`intake`, `builder`, `review-code`…).
+  with stage `fetch` and `title`: the issue's title in a few words. Name every subagent you start after its stage (`intake`, `builder`, `review-code`, `fix`…): each `fix`, and each `builder` after the first,
+  counts as a correction round, and a run with two or more gets an automatic retro (the `factory-retro` skill).
 - **Done:** whenever the job ends for good (handed over, split, rejected, or stopped by Ray), make your last line
   `TLDR: <one line: what changed or why it stopped, and the MR or issue links>`. Never on a wait.
 - Show a file to Ray: `cmd //c start "" "$(cygpath -w <file>)"` on Windows, `open`/`xdg-open` elsewhere.
