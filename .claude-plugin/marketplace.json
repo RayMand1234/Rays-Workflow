@@ -1,0 +1,5 @@
+{
+  "name": "rays-workflow",
+  "owner": { "name": "RayMand1234" },
+  "plugins": [{ "name": "factory", "source": "./", "description": "Issue in, gated draft MR out." }]
+}

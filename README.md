@@ -1,12 +1,45 @@
 # Ray's Workflow
 
-A Claude Code software factory: one GitLab issue in, a gated draft MR out, with Ray approving at each wait.
+A Claude Code software factory for any repo: one issue (GitLab or GitHub) in, a gated draft MR out, with Ray approving at each wait.
+One plugin, `factory`:
 
-- `skills/factory/` — the `/factory <issue>` skill (intake → split → design → brief → build → gate → draft MR → review → approve) and its Git Bash scripts.
-- `mods/factory-jobs/` — `/factory-job <issue>` runs the skill as a background job; `/factory-jobs` pane, a band above the prompt, toasts when a job waits.
-- `mods/factory-guard/` — blocks pushes/merges to dev and prod, migrations, and (for job agents) DB access and secret/config/CI files; `open_mr` tool opens a draft MR only after the gate passes.
+- `skills/factory/`: the `/factory <issue>` skill (intake → split → design → brief → build → gate → draft MR → review → approve) and its bash scripts.
+- Jobs: `/factory-job <issue>` runs the skill as a background job. `/factory-jobs` opens a pane with a card per run. Each card has an expandable stage graph, the agents working, a TLDR when the job finishes, and an Enter-session button. A band above the prompt shows the runs, and a toast appears when a job waits on you.
+- Guard: blocks pushes and merges to protected branches in every session. For job agents it also blocks secrets, dependency, CI and Docker files, plus whatever the project adds. Its `open_mr` tool opens a draft MR only after the gate passes.
 
 ## Install
-Copy each folder into a project's `.claude/skills/<name>/`; Claude Code loads them there on its own.
-Paths in `SKILL.md` and the mods are absolute to Ray's machine: change them to yours.
-Metrics: `scripts/event.sh` appends to `~/factory-runs/events.jsonl`, and sends to Splunk HEC when `SPLUNK_HEC_URL` and `SPLUNK_HEC_TOKEN` are set.
+```
+/plugin install factory --marketplace RayMand1234/Rays-Workflow
+```
+Or, from a clone, load it in every session by adding the clone's path to `CLAUDE_CODE_PLUGIN_DIRS` under `env` in `~/.claude/settings.json`.
+Needs bash (Git Bash on Windows, at `C:/Program Files/Git/bin/bash.exe`), node, and `glab` or `gh`.
+
+## Per-project config
+Nothing goes into the project's repo. Each project has `~/.factory/projects/<repo folder name>.json`.
+When it is missing, the skill drafts one and asks you before writing it. Every key is optional:
+
+```json
+{
+  "forge": "github",
+  "base": "main",
+  "protected": ["main"],
+  "apps": ["api", "web"],
+  "node": { "api": "20" },
+  "gate": "npm --prefix {app} test && npm --prefix {app} run lint",
+  "copy": ["api/.env"],
+  "link": ["api/node_modules", "web/node_modules"],
+  "block": {
+    "everyone": { "commands": ["migration:run"] },
+    "jobs": { "commands": ["\\bpsql\\b"], "paths": ["[\\\\/]migrations[\\\\/]"], "tools": ["^mcp__postgres"] }
+  },
+  "sensitive": "auth, permissions, migrations, CI, package.json, envs",
+  "scope": "Touch only api/ and web/.",
+  "notes": "Design system: web/DESIGN.md. Read CLAUDE.md first."
+}
+```
+
+- `gate`: runs once per app the change touches, with `{app}` replaced, on that app's `node` major (nvm). It must exit 0 to pass.
+- `copy` and `link`: untracked files copied into each job worktree, and folders linked into it. Worktrees live in `../<repo>-jobs/<issue>-<slug>`.
+- `block`: regexes added to the guard's built-in rules.
+
+Metrics: `scripts/event.sh` appends to `~/factory-runs/events.jsonl`. It also sends to Splunk HEC when `SPLUNK_HEC_URL` and `SPLUNK_HEC_TOKEN` are set.

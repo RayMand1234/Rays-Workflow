@@ -6,5 +6,5 @@ json="${1:?json}"
 mkdir -p ~/factory-runs && printf '%s\n' "$json" >> ~/factory-runs/events.jsonl
 if [ -n "${SPLUNK_HEC_URL:-}" ] && [ -n "${SPLUNK_HEC_TOKEN:-}" ]; then
   curl -s -m 5 -k "$SPLUNK_HEC_URL/services/collector/event" -H "Authorization: Splunk $SPLUNK_HEC_TOKEN" \
-    -d "{\"sourcetype\":\"dafeedback:factory\",\"event\":$json}" >/dev/null || echo "event.sh: Splunk send failed" >&2
+    -d "{\"sourcetype\":\"claude:factory\",\"event\":$json}" >/dev/null || echo "event.sh: Splunk send failed" >&2
 fi

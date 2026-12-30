@@ -1,0 +1,6 @@
+{
+  "name": "factory",
+  "version": "0.2.0",
+  "description": "Software factory: an issue goes in, a gated draft MR comes out, with Ray approving at each wait. Jobs pane, stage graph and guardrails.",
+  "types": "./types/index.d.ts"
+}

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # worktree-remove.sh <worktree path>  — remove a factory worktree once its MR merged.
-# Unlinks the node_modules junctions first: deleting through them would wipe the main repo's node_modules.
+# Unlinks config "link" first: deleting through a link would wipe the main checkout's copy.
 set -euo pipefail
-dir="${1:?worktree path}"
-for m in Backend/node_modules Frontend/node_modules; do
-  [ -e "$dir/$m" ] && cmd //c rmdir "$(cygpath -w "$dir/$m")" # rmdir on a junction removes the link only
-done
-git worktree remove --force "$dir"
+F=$(dirname "$0") dir="${1:?worktree path}"
+while read -r m; do
+  [ -n "$m" ] && [ -L "$dir/$m" -o -d "$dir/$m" ] || continue
+  if command -v cygpath >/dev/null; then cmd //c rmdir "$(cygpath -w "$dir/$m")"; else rm "$dir/$m"; fi # removes the link only
+done <<<"$(cd "$dir" && bash "$F/cfg.sh" link)"
+git -C "$dir" worktree remove --force "$dir"
